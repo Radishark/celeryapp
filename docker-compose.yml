@@ -1,0 +1,75 @@
+# docker-compose.yml
+version: '3.8'
+
+services:
+  web:
+    build:
+      context: .
+      args:
+        PYTHON_VERSION: 3.11-slim
+    command: daphne -b 0.0.0.0 -p 8000 myproject.asgi:application
+    volumes:
+      - .:/app
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+      - redis
+    environment:
+      - DJANGO_SETTINGS_MODULE=myproject.settings
+      - REDIS_URL=redis://redis:6379
+      - DB_HOST=db
+      - DB_NAME=taskqueue_db
+      - DB_USER=postgres
+      - DB_PASSWORD=postgres
+
+  celery_worker:
+    build:
+      context: .
+      args:
+        PYTHON_VERSION: 3.11-slim
+    command: celery -A myproject worker -l INFO --concurrency=4
+    volumes:
+      - .:/app
+    depends_on:
+      - db
+      - redis
+    environment:
+      - DJANGO_SETTINGS_MODULE=myproject.settings
+      - REDIS_URL=redis://redis:6379
+      - DB_HOST=db
+
+  celery_beat:
+    build:
+      context: .
+      args:
+        PYTHON_VERSION: 3.11-slim
+    command: celery -A myproject beat -l INFO --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    volumes:
+      - .:/app
+    depends_on:
+      - db
+      - redis
+    environment:
+      - DJANGO_SETTINGS_MODULE=myproject.settings
+      - REDIS_URL=redis://redis:6379
+      - DB_HOST=db
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  db:
+    image: postgres:15
+    environment:
+      - POSTGRES_DB=taskqueue_db
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+volumes:
+  postgres_data:

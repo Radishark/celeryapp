@@ -1,0 +1,243 @@
+Of course! This is the perfect next step. To bring your real-time backend to life, you need a client-side JavaScript implementation.
+
+Here is a comprehensive example of how you could implement the client-side logic to connect to your `TaskProgressConsumer`, receive live updates, and display them on a webpage.
+
+### 1. Backend Prerequisite: URL Routing
+
+First, you need to tell Django Channels how to route requests for your WebSocket. In your project's `asgi.py` you likely have the base setup, but you need a routing configuration file.
+
+Create a `routing.py` file inside your `taskmanager` app:
+
+**`taskmanager/routing.py`**
+```python
+from django.urls import re_path
+from . import consumers
+
+websocket_urlpatterns = [
+    re_path(r'ws/tasks/$', consumers.TaskProgressConsumer.as_asgi()),
+]
+```
+
+And include it in your project-level `asgi.py`:
+
+**`your_project/asgi.py`**
+```python
+import os
+from django.core.asgi import get_asgi_application
+from channels.routing import ProtocolTypeRouter, URLRouter
+from channels.auth import AuthMiddlewareStack
+import taskmanager.routing
+
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'your_project.settings')
+
+application = ProtocolTypeRouter({
+  "http": get_asgi_application(),
+  "websocket": AuthMiddlewareStack(
+        URLRouter(
+            taskmanager.routing.websocket_urlpatterns
+        )
+    ),
+})
+```
+
+### 2. The Client-Side HTML and JavaScript
+
+Now for the frontend. Here is a single HTML file that includes all the necessary JavaScript. You can use this as a starting point for your dashboard.
+
+**`templates/taskmanager/dashboard.html` (or a standalone HTML file)**
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Task Dashboard</title>
+    <style>
+        body { font-family: sans-serif; margin: 2em; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+        th { background-color: #f2f2f2; }
+        .progress-bar-container { width: 100%; background-color: #eee; border-radius: 4px; }
+        .progress-bar { width: 0; height: 20px; background-color: #4CAF50; text-align: center; line-height: 20px; color: white; border-radius: 4px; transition: width 0.3s ease; }
+        #status-indicator { padding: 10px; color: white; text-align: center; font-weight: bold; }
+        .status-connected { background-color: #28a745; }
+        .status-disconnected { background-color: #dc3545; }
+        .task-status { font-weight: bold; padding: 4px; border-radius: 4px; color: white; font-size: 0.9em; }
+        .status-PENDING { background-color: #ffc107; }
+        .status-RUNNING { background-color: #17a2b8; }
+        .status-COMPLETED { background-color: #28a745; }
+        .status-FAILED { background-color: #dc3545; }
+        .status-STOPPED { background-color: #6c757d; }
+    </style>
+</head>
+<body>
+
+    <h1>Real-Time Task Dashboard</h1>
+    <div id="status-indicator" class="status-disconnected">Connecting...</div>
+    
+    <h2>Tasks</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>Task Name</th>
+                <th>Status</th>
+                <th>Progress</th>
+                <th>Message</th>
+                <th>Created At</th>
+            </tr>
+        </thead>
+        <tbody id="task-list">
+            <!-- Task rows will be inserted here by JavaScript -->
+        </tbody>
+    </table>
+
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        // --- Configuration ---
+        const taskListBody = document.getElementById('task-list');
+        const statusIndicator = document.getElementById('status-indicator');
+        
+        // Determine WebSocket protocol (ws vs wss)
+        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${wsProtocol}//${window.location.host}/ws/tasks/`;
+        
+        let socket;
+
+        function connect() {
+            console.log('Attempting to connect to WebSocket...');
+            socket = new WebSocket(wsUrl);
+
+            // --- WebSocket Event Handlers ---
+
+            socket.onopen = function(e) {
+                console.log('WebSocket connection established.');
+                statusIndicator.textContent = 'Connected';
+                statusIndicator.className = 'status-connected';
+            };
+
+            socket.onmessage = function(event) {
+                const data = JSON.parse(event.data);
+                console.log('Data received:', data);
+
+                // The server sends different message types, handle them accordingly
+                switch (data.type) {
+                    case 'initial_tasks':
+                        // Clear existing list and render the initial set of tasks
+                        taskListBody.innerHTML = ''; 
+                        data.tasks.forEach(task => {
+                            const row = createTaskRow(task);
+                            taskListBody.insertAdjacentHTML('beforeend', row);
+                        });
+                        break;
+                    
+                    case 'task_update':
+                        // A single task has been updated, find and update it or create it
+                        updateTaskRow(data.task_id, data.data);
+                        break;
+                    
+                    case 'error':
+                        console.error('Server error:', data.error);
+                        break;
+                }
+            };
+
+            socket.onclose = function(event) {
+                console.error('WebSocket connection closed unexpectedly. Trying to reconnect...', event);
+                statusIndicator.textContent = 'Disconnected. Retrying...';
+                statusIndicator.className = 'status-disconnected';
+                // Simple auto-reconnect logic
+                setTimeout(function() {
+                    connect();
+                }, 3000); // Try to reconnect every 3 seconds
+            };
+
+            socket.onerror = function(error) {
+                console.error('WebSocket error:', error);
+                // The onclose event will usually fire after an error
+            };
+        }
+
+        // --- Helper Functions for DOM Manipulation ---
+
+        function createTaskRow(task) {
+            // This function builds the HTML string for a single task row
+            const progress = task.progress || 0;
+            const statusClass = `task-status status-${task.status || 'UNKNOWN'}`;
+            return `
+                <tr id="task-${task.id}" data-task-id="${task.id}">
+                    <td>${task.id.substring(0, 8)}...</td>
+                    <td>${task.name}</td>
+                    <td><span class="${statusClass}">${task.status}</span></td>
+                    <td>
+                        <div class="progress-bar-container">
+                            <div class="progress-bar" style="width: ${progress}%;">${progress.toFixed(0)}%</div>
+                        </div>
+                    </td>
+                    <td>${task.progress_message || ''}</td>
+                    <td>${new Date(task.created_at).toLocaleString()}</td>
+                </tr>
+            `;
+        }
+
+        function updateTaskRow(taskId, taskData) {
+            // This function finds an existing task row and updates its content
+            let row = document.getElementById(`task-${taskId}`);
+            
+            // If the row doesn't exist, create it and prepend it to the list
+            if (!row) {
+                console.log(`Creating new row for task ${taskId}`);
+                const task = { id: taskId, name: 'Loading...', status: 'UNKNOWN', ...taskData };
+                taskListBody.insertAdjacentHTML('afterbegin', createTaskRow(task));
+                row = document.getElementById(`task-${taskId}`);
+            }
+
+            // Update status
+            const statusCell = row.querySelector('td:nth-child(3) span');
+            if (taskData.status) {
+                statusCell.textContent = taskData.status;
+                statusCell.className = `task-status status-${taskData.status}`;
+            }
+
+            // Update progress bar
+            const progressBar = row.querySelector('.progress-bar');
+            if (typeof taskData.progress === 'number') {
+                progressBar.style.width = `${taskData.progress}%`;
+                progressBar.textContent = `${taskData.progress.toFixed(0)}%`;
+            }
+            
+            // Update progress message
+            const messageCell = row.querySelector('td:nth-child(5)');
+            if (typeof taskData.message !== 'undefined') {
+                messageCell.textContent = taskData.message;
+            }
+        }
+
+        // --- Initial Connection ---
+        connect();
+    });
+</script>
+
+</body>
+</html>
+```
+
+### How this JavaScript Works
+
+1.  **Connection:**
+    *   It constructs the correct WebSocket URL (`ws://` for HTTP, `wss://` for HTTPS).
+    *   The `connect()` function initializes the `WebSocket` object.
+
+2.  **Event Handling:**
+    *   `onopen`: Fires when the connection succeeds. It updates a status indicator on the page to give the user visual feedback.
+    *   `onclose`: Fires if the connection is lost. It updates the UI and implements a simple auto-reconnect strategy, attempting to connect again after 3 seconds.
+    *   `onmessage`: This is the most important handler. It fires every time the server sends a message.
+        *   It parses the incoming JSON string.
+        *   It uses a `switch` statement to handle the different `type`s of messages defined in your consumer (`initial_tasks` and `task_update`).
+        *   For `initial_tasks`, it clears the table and renders the full list of recent tasks.
+        *   For `task_update`, it calls a helper function to find the specific row in the table (using the task ID) and update its contents in place. If the task is new and not yet in the table, it creates the row.
+
+3.  **DOM Manipulation:**
+    *   `createTaskRow()`: A function that takes a task object and returns a complete HTML `<tr>` string. This keeps the rendering logic clean.
+    *   `updateTaskRow()`: The core of the real-time update. It efficiently finds the existing row by its ID (`task-xxxxx`) and only changes the cells that need updating (status, progress bar, etc.) instead of re-rendering the entire row. This is much better for performance.
+
+To see it in action, just run your Django server, trigger a long-running task via the API or admin panel, and watch the dashboard update automatically
